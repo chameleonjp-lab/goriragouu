@@ -1,5 +1,6 @@
 import './score-queue.js';
-import { t, setText, initI18n } from "./i18n.js";
+import { t, setText, initI18n, getLanguage } from "./i18n.js";
+import { clearGorillaResultImage, prepareGorillaResultImage, shareGorillaResultImage } from "./result-image.js";
 initI18n();
 window.__GORILLA_RAIN_READY__ = false;
 window.setTimeout(() => { if (!window.__GORILLA_RAIN_READY__) setText(document.querySelector("#loading-message"), "loadSlow"); }, 12000);
@@ -2290,7 +2291,8 @@ class GorillaRainGame {
       void this.sound.unlock().catch(() => {});
       this.startNewGame();
     });
-    ui.shareButton.addEventListener("click", () => this.shareResult());
+    ui.shareButton.addEventListener("click", () => shareGorillaResultImage());
+    document.addEventListener("game-language-change", () => { if (this.mode === "result") this.prepareResultShare(); });
     ui.homeShareButton.addEventListener("click", () => this.shareGame());
     ui.resultHomeButton.addEventListener("click", () => this.returnHome());
     for (const labLink of [
@@ -2512,6 +2514,7 @@ class GorillaRainGame {
       this.scoreSubmitFinished = true;
       setText(ui.resultBestScoreLabel, "registeredBest");
       ui.resultBestScore.textContent = formatScore(result.result_best_score);
+      this.prepareResultShare();
       this.setRankingStatus(result.is_new_best ? "submittedBest" : "submitted", "success", {name:item.payload.p_display_name});
       void this.loadResultRanking(this.scoreSubmissionRunId);
     } else this.setRankingStatus("submitFailed", "error");
@@ -2688,6 +2691,10 @@ class GorillaRainGame {
     ui.home.hidden = screen !== "home";
     ui.game.hidden = screen !== "game";
     ui.result.hidden = screen !== "result";
+    if (screen !== "result") {
+      this.resultSharePortrait = undefined;
+      clearGorillaResultImage();
+    }
     if (screen === "home") this.mode = "home";
   }
 
@@ -3709,6 +3716,7 @@ class GorillaRainGame {
 
   finishGame(cleared) {
     this.lastCleared = cleared;
+    this.resultSharePortrait = undefined;
     this.mode = "result";
     this.controls.reset();
     for (const gorilla of this.gorillaPool) gorilla.active = false;
@@ -3745,6 +3753,7 @@ class GorillaRainGame {
       if (!this.restoringResult) this.sound.gameOver();
     }
     this.showScreen("result");
+    this.prepareResultShare();
     ui.result.scrollTop = 0;
     this.setLabNavigationLocked(false);
     void this.submitGameScore(score, this.scoreSubmissionRunId);
@@ -3761,16 +3770,84 @@ class GorillaRainGame {
     await this.shareContent(text, ui.homeShareButton);
   }
 
-  async shareResult() {
-    const score = formatScore(calculateScore(this.gameElapsed, this.bananaCount));
-    const outcome = t(this.lastCleared ? "clearTitle" : "caughtTitle");
+  captureResultGorilla(cleared) {
+    if (!this.renderer || this.webglContextLost || this.renderer.getContext().isContextLost()) return null;
+    const source = this.renderer.domElement;
+    const edge = Math.min(source.width, source.height);
+    if (edge < 8) return null;
+    const image = document.createElement("canvas");
+    image.width = image.height = 360;
+    const ctx = image.getContext("2d");
+    if (!ctx) return null;
+
+    // Photograph the gameplay model, not the result emoji. Use the current
+    // game's renderer and cloned game lights; no second WebGL context.
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(cleared ? 0x244a3d : 0x142e31);
+    for (const original of this.scene3d.children.filter(object => object.isLight)) {
+      if (!original.isHemisphereLight && !original.isDirectionalLight) continue;
+      const light = original.clone();
+      light.castShadow = false;
+      if (light.isDirectionalLight) scene.add(light.target);
+      scene.add(light);
+    }
+    const model = new GorillaRenderer(scene, 1, false);
+    const camera = new THREE.OrthographicCamera(
+      -1.59 * source.width / edge, 1.59 * source.width / edge,
+      1.59 * source.height / edge, -1.59 * source.height / edge,
+      0.1, 28,
+    );
+    const root = PLANET_RADIUS + 0.04;
+    const front = cleared ? -1.3 : 1.5;
+    camera.position.set(front, root + 2.35, 5.1);
+    camera.lookAt(0, root + 1.19, 0);
+    // A soft portrait fill exposes the original tan muzzle and chest in the
+    // small share image. Gameplay lighting and model colors stay unchanged.
+    const portraitFill = new THREE.DirectionalLight(0xffebd6, 1.5);
+    portraitFill.position.set(front, root + 2.8, 4);
+    portraitFill.target.position.set(0, root + 1.1, 0);
+    scene.add(portraitFill, portraitFill.target);
+    model.update([{
+      active: true,
+      normal: new THREE.Vector3(0, 1, 0),
+      forward: new THREE.Vector3(0, 0, 1),
+      bornAt: 0,
+      phase: cleared ? 0.64 : 1.72,
+    }], 0.4);
+    let painted = false;
+    try {
+      this.renderer.render(scene, camera);
+      painted = true;
+      ctx.drawImage(source, (source.width - edge) / 2, (source.height - edge) / 2,
+        edge, edge, 0, 0, image.width, image.height);
+      return image;
+    } catch {
+      return null;
+    } finally {
+      for (const mesh of [model.brown, model.tan, model.black, model.shadows]) mesh.dispose();
+      for (const resource of [model.boxGeometry, model.shadowGeometry, model.brownMaterial,
+        model.tanMaterial, model.blackMaterial, model.shadowMaterial]) resource.dispose();
+      if (painted && !this.renderer.getContext().isContextLost()) {
+        this.renderer.render(this.scene3d, this.camera);
+      }
+    }
+  }
+
+  prepareResultShare() {
     const text = [
       t("gameTitle"),
-      outcome,
-      t("shareStats", {seconds: this.gameElapsed.toFixed(1), count: this.bananaCount}),
-      t("points", {score}),
+      ui.resultTitle.textContent.trim(),
+      t("shareStats", {seconds: ui.resultTime.textContent.trim(), count: ui.resultBananas.textContent.trim()}),
+      t("points", {score:ui.resultScore.textContent.trim()}),
     ].join("\n");
-    await this.shareContent(text, ui.shareButton);
+    if (this.resultSharePortrait === undefined) {
+      try { this.resultSharePortrait = this.captureResultGorilla(this.lastCleared); }
+      catch { this.resultSharePortrait = null; }
+    }
+    prepareGorillaResultImage({
+      title:t("gameTitle"), text, url:GAME_URL, tags:"#ゴリラ豪雨 #ゲーム制作", language:getLanguage(),
+      portrait:this.resultSharePortrait, cleared:this.lastCleared,
+    });
   }
 
   async shareContent(text, button) {
