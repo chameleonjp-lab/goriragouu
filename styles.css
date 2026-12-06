@@ -1482,3 +1482,7 @@ h1 .rain-title {
 
 .volume-control { display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin:12px 0; min-height:44px; }
 .volume-control input { flex:1; min-width:120px; min-height:44px; accent-color:#b9f466; }
+
+.result-image-actions { text-align:left; margin-block: 12px; }
+.result-image-actions summary { cursor:pointer; min-height:44px; display:list-item; align-content:center; }
+.result-image-actions [hidden] { display:none !important; }
