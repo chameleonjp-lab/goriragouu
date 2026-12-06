@@ -1,4 +1,5 @@
 import './score-queue.js';
+import { createPlayStartHandoff } from './play-start-handoff.js';
 import { t, setText, initI18n, getLanguage } from "./i18n.js";
 import { clearGorillaResultImage, prepareGorillaResultImage, shareGorillaResultImage } from "./result-image.js";
 initI18n();
@@ -1558,6 +1559,8 @@ class GorillaRainGame {
 
     this.sound = new AudioController();
     this.ranking = new RankingClient();
+    this.startHandoff = createPlayStartHandoff(window);
+    this.pendingPlayStart = false;
     this.scorePlay = null;
     this.scoreQueue = globalThis.CommonScoreQueue.createScoreQueue({gameSlug:GAME_SLUG,
       storage:(()=>{try{return localStorage;}catch{return null;}})(),
@@ -2673,6 +2676,7 @@ class GorillaRainGame {
     window.clearTimeout(this.scoreFxTimer);
     this.resetGameState();
     this.showScreen("game");
+    this.pendingPlayStart = true;
     this.mode = "countdown";
     this.countdownRemaining = 3;
     this.lastCountdownNumber = -1;
@@ -2790,7 +2794,10 @@ class GorillaRainGame {
     }
     if (this.countdownRemaining <= 0) {
       this.mode = "playing";
-      void import(/* @vite-ignore */ "https://chameleonjp-lab.github.io/chameleonjp_lab/play-start.js").then(module => module.recordPlayStart("goriragouu")).catch(() => {});
+      if (this.pendingPlayStart) {
+        this.pendingPlayStart = false;
+        this.startHandoff.record(this.scorePlay?.id);
+      }
 
       ui.countdown.hidden = true;
       this.lastCountdownNumber = -1;
