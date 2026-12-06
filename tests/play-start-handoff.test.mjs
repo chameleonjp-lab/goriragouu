@@ -110,7 +110,7 @@ test('durable outbox across import failure, old undefined reply, reload, date bo
   assert.equal(calls.length,1,'old API never called again for this UUID');
   const legacyTab=makeWin();
   const stillOld=createPlayStartHandoff(legacyTab,{enabled:true,now:()=>now,load:async()=>({
-    recordPlayStart:()=>assert.fail('reload must not re-call old runtime for this UUID'),
+    recordPlayStart:(_slug,_options)=>assert.fail('reload must not re-call old runtime for this UUID'),
   })});
   await stillOld.flush();
   const fresh=makeWin();
@@ -176,7 +176,7 @@ test('legacy ownership is written and verified before invoking the old API',asyn
   });
   const options={
     enabled:true,now:()=>date,
-    load:async()=>({recordPlayStart:()=>{
+    load:async()=>({PLAY_START_LEGACY_UUID:1,recordPlayStart:(_slug)=>{
       attempts++;
       assert.equal(JSON.parse([...data.values()][0]).legacyAttempted,true);
     }}),
@@ -193,4 +193,31 @@ test('legacy ownership is written and verified before invoking the old API',asyn
   await Promise.all([b.flush(),c.flush()]);
   assert.equal(attempts,1,'shared lock and persisted marker limit old invocations across tabs');
   assert.equal(data.size,1,'legacy API does not acknowledge durability');
+});
+
+
+test('unrecognized one-argument module cannot create an independent server UUID',async()=>{
+  const storage=new Map();
+  let clock=date, legacyCalls=0;
+  const durableCalls=[];
+  const win=Object.assign(new EventTarget(),{
+    navigator:{onLine:true},crypto:{randomUUID:()=>uid(81)},
+    localStorage:{
+      get length(){return storage.size},key:i=>[...storage.keys()][i]??null,
+      setItem:(key,value)=>storage.set(key,value),getItem:key=>storage.get(key)??null,
+      removeItem:key=>storage.delete(key),
+    },
+    setTimeout(){},clearTimeout(){},
+  });
+  const queue=createPlayStartHandoff(win,{enabled:true,now:()=>clock,load:async attempt=>attempt===0
+    ? {recordPlayStart(_slug){legacyCalls++;}}
+    : {PLAY_START_DURABLE_HANDOFF:1,recordPlayStart(slug,options){durableCalls.push({slug,options});return true;}}});
+  queue.record();
+  await queue.flush();
+  assert.equal(legacyCalls,0);
+  assert.deepEqual([...storage.values()].map(JSON.parse),[{startedAt:date,legacyAttempted:false}]);
+  clock+=31_000;
+  await queue.flush();
+  assert.deepEqual(durableCalls,[{slug:'goriragouu',options:{id:uid(81),mode:'default',startedAt:date}}]);
+  assert.equal(storage.size,0);
 });

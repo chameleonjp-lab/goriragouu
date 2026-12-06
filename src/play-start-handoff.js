@@ -110,6 +110,15 @@ export function createPlayStartHandoff(win, {
       module ??= await load(imports);
       if (typeof module.recordPlayStart !== "function") throw new Error("Shared handoff export unavailable");
       if (module.PLAY_START_DURABLE_HANDOFF !== 1) {
+        // A one-argument historical module creates its own random ID. Calling
+        // it would count again once our retained receipt reaches the new module.
+        const legacyAcceptsId = Object.hasOwn(module,"PLAY_START_LEGACY_UUID")
+          ? module.PLAY_START_LEGACY_UUID === 1
+          : module.recordPlayStart.length >= 2;
+        if (!legacyAcceptsId) {
+          report("legacy_handoff_uuid_unsupported");
+          throw new Error("Shared legacy UUID support unavailable");
+        }
         for (const id of memory.keys()) {
           try { await legacyOnce(module,id); }
           catch { report("legacy_handoff_deferred"); }
