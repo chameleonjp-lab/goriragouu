@@ -20,7 +20,7 @@ export function createPlayStartHandoff(win, {
   const putting = new Map();
   const conflicts = new Set();
   const storageDeferred = new Set();
-  let restoring, sharedProof = false;
+  let restoring, sharedProof = false, lastModuleCouldConfirm = false;
   let module;
   let task;
   let timer;
@@ -156,7 +156,8 @@ export function createPlayStartHandoff(win, {
     return false;
   }
   function arm() {
-    if (([...memory.keys()].some(id=>canHandoff(id)&&!storageDeferred.has(id)) || needsSharedResume()) && win.navigator.onLine !== false)
+    if (([...memory.keys()].some(id=>!conflicts.has(id)&&!storageDeferred.has(id)
+      &&(canHandoff(id)||(backed.has(id)&&lastModuleCouldConfirm))) || needsSharedResume()) && win.navigator.onLine !== false)
       timer = win.setTimeout(flush, Math.max(1000, retryAt-now()));
   }
   function flush() {
@@ -171,6 +172,7 @@ export function createPlayStartHandoff(win, {
     if (now() < retryAt) { arm(); return; }
     task = (async () => {
       module ??= await load(imports);
+      lastModuleCouldConfirm=hasDurableTransfer();
       if (typeof module.recordPlayStart !== "function") throw new Error("Shared handoff export unavailable");
       if (module.PLAY_START_DURABLE_HANDOFF !== 1) {
         // A one-argument historical module creates its own random ID. Calling

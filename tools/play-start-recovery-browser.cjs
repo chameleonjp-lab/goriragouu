@@ -33,9 +33,9 @@ async function main(){
        };
        if(window.modern)recordPlayStart.durable=async (slug,options)=>{
          window.calls.push({slug,options});
-         await new Promise(resolve=>window.finishSharedSave=resolve);
-         window.confirmed.push({slug,options});
-         return true;
+         const committed=await new Promise(resolve=>window.finishSharedSave=resolve);
+         if(committed)window.confirmed.push({slug,options});
+         return committed;
        };
        return {PLAY_START_DURABLE_HANDOFF:1,recordPlayStart};
       }
@@ -107,8 +107,13 @@ async function main(){
   await modern.waitForFunction(()=>typeof window.finishSharedSave==='function');
   assert.equal((await stored(modern)).length,1,'the sender must preserve its copy while the shared write is pending');
   const modernReceipt={slug:'goriragouu',options:{id:modernId,mode:'default',startedAt:begin}};
-  await modern.evaluate(async()=>{window.finishSharedSave();await handoff.flush();});
-  assert.deepEqual(await modern.evaluate(()=>({calls,confirmed,denied})),{calls:[modernReceipt],confirmed:[modernReceipt],denied:true});
+  await modern.evaluate(async()=>{window.finishSharedSave(false);await handoff.flush();});
+  assert.equal((await stored(modern)).length,1,'a shared write failure does not acknowledge or remove the original');
+  assert.ok(await modern.evaluate(()=>events.timers>0),'a known durable API should arm a bounded retry even with localStorage denied');
+  await modern.evaluate(()=>{window.clock+=61_000;void handoff.flush();});
+  await modern.waitForFunction(()=>calls.length===2);
+  await modern.evaluate(async()=>{window.finishSharedSave(true);await handoff.flush();});
+  assert.deepEqual(await modern.evaluate(()=>({calls,confirmed,denied})),{calls:[modernReceipt,modernReceipt],confirmed:[modernReceipt],denied:true});
   assert.equal((await stored(modern)).length,0,'a committed shared write permits removing only the old copy');
   // The game backup is now empty. The next home must still wake the
   // shared sender using its own pending outbox marker, not a new play.
