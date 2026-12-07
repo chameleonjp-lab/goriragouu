@@ -93,10 +93,11 @@ export function createPlayStartHandoff(win, {
     try {return !!win.localStorage&&typeof win.localStorage.length==="number";}
     catch{return false;}
   }
+  const hasDurableTransfer=()=>typeof module?.recordPlayStart?.durable==='function';
   function canHandoff(id) {
     // The synchronous shared API cannot promise that its own asynchronous
     // fallback has committed. Keep our durable copy rather than retry forever.
-    return !conflicts.has(id)&&(!backed.has(id)||canReadLocal());
+    return !conflicts.has(id)&&(!backed.has(id)||canReadLocal()||hasDurableTransfer());
   }
   function record(existing) {
     let id = existing;
@@ -196,13 +197,17 @@ export function createPlayStartHandoff(win, {
           if (!receipt) return;
           const request = {id,mode:"default",startedAt:receipt.startedAt};
           if (receipt.legacyAttempted) request.legacyOwned = true;
-          if(backed.has(id)&&!persist(id,receipt)){
+          const indexedDbTransfer=backed.has(id)&&hasDurableTransfer();
+          if(backed.has(id)&&!indexedDbTransfer&&!persist(id,receipt)){
             // A readable store can still reject writes (for example quota).
             // Retry on a later page lifecycle rather than sending forever.
             storageDeferred.add(id);return;
           }
           storageDeferred.delete(id);
-          if (await module.recordPlayStart(slug,request) !== true)
+          const ownership=indexedDbTransfer
+            ? await module.recordPlayStart.durable(slug,request)
+            : await module.recordPlayStart(slug,request);
+          if (ownership !== true)
             throw new Error("Shared durable acknowledgement unavailable");
           // Clear only this copy, after the shared code proved durable ownership.
           try { win.localStorage.removeItem(keyPrefix + id); }

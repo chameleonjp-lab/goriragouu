@@ -5,6 +5,7 @@ const {chromium,webkit}=require('playwright');
 const origin='https://chameleonjp-lab.github.io';
 const begin=Date.parse('2026-12-06T14:59:59Z');
 const id='93f1e99b-1546-4a6f-8870-001123456789';
+const modernId='93f1e99b-1546-4a6f-8870-001123456790';
 const root=resolve(__dirname,'..');
 const dbName='chameleonjp-lab:pre-client-start-backup:v1:goriragouu';
 async function main(){
@@ -23,7 +24,21 @@ async function main(){
     addEventListener:window.addEventListener.bind(window),dispatchEvent:window.dispatchEvent.bind(window),
     clearTimeout(){},setTimeout(){window.events.timers++;return 1;},
    },{enabled:true,now:()=>window.clock,
-      load:async()=>{window.loads++;return {PLAY_START_DURABLE_HANDOFF:1,recordPlayStart:(slug,options)=>{const receipt={slug,options};window.calls.push(receipt);if(!window.acknowledge)return false;window.confirmed.push(receipt);return true;}};}
+      load:async()=>{
+       window.loads++;
+       const recordPlayStart=(slug,options)=>{
+        const receipt={slug,options};window.calls.push(receipt);
+        if(!window.acknowledge)return false;
+        window.confirmed.push(receipt);return true;
+       };
+       if(window.modern)recordPlayStart.durable=async (slug,options)=>{
+         window.calls.push({slug,options});
+         await new Promise(resolve=>window.finishSharedSave=resolve);
+         window.confirmed.push({slug,options});
+         return true;
+       };
+       return {PLAY_START_DURABLE_HANDOFF:1,recordPlayStart};
+      }
    });
    </script>`;
   await context.route('**/*',route=>{
@@ -41,9 +56,10 @@ async function main(){
    window.denied=p.has('denied');
    window.offline=p.has('offline');
    window.acknowledge=!p.has('later');
+   window.modern=p.has('modern');
    window.clock=begin+(p.has('later')?120000:0);
   },{begin});
-  async function open(query){const page=await context.newPage();await page.goto(origin+'/fixture?'+query);await page.waitForFunction(()=>window.handoff);await page.evaluate(()=>window.handoff.flush());return page;}
+  async function open(query,settle=true){const page=await context.newPage();await page.goto(origin+'/fixture?'+query);await page.waitForFunction(()=>window.handoff);if(settle)await page.evaluate(()=>window.handoff.flush());return page;}
   const empty=await open('denied');
   assert.deepEqual(await empty.evaluate(()=>({calls,loads})),{calls:[],loads:0});
   await empty.close();
@@ -83,6 +99,17 @@ async function main(){
   await resumed.close();
   const cleared=await open('later');
   assert.deepEqual(await cleared.evaluate(()=>({calls,loads})),{calls:[],loads:0});
+  await cleared.close();
+  const restricted=await open('denied&offline');
+  await restricted.evaluate(async id=>{handoff.record(id);await handoff.flush();},modernId);
+  await restricted.close();
+  const modern=await open('denied&later&modern',false);
+  await modern.waitForFunction(()=>typeof window.finishSharedSave==='function');
+  assert.equal((await stored(modern)).length,1,'the sender must preserve its copy while the shared write is pending');
+  const modernReceipt={slug:'goriragouu',options:{id:modernId,mode:'default',startedAt:begin}};
+  await modern.evaluate(async()=>{window.finishSharedSave();await handoff.flush();});
+  assert.deepEqual(await modern.evaluate(()=>({calls,confirmed,denied})),{calls:[modernReceipt],confirmed:[modernReceipt],denied:true});
+  assert.equal((await stored(modern)).length,0,'a committed shared write permits removing only the old copy');
   assert.deepEqual(unexpected,[]);
   console.log('PASS '+(engine===webkit?'WebKit':'Chromium')+': original play receipt survives offline/denied tab close, sends once after durable handoff is possible, no external traffic.');
  }finally{await browser.close();}
