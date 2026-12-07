@@ -1,0 +1,79 @@
+const assert=require('node:assert/strict');
+const {readFile}=require('node:fs/promises');
+const {resolve}=require('node:path');
+const {chromium,webkit}=require('playwright');
+const origin='https://chameleonjp-lab.github.io';
+const begin=Date.parse('2026-12-06T14:59:59Z');
+const id='93f1e99b-1546-4a6f-8870-001123456789';
+const root=resolve(__dirname,'..');
+const dbName='chameleonjp-lab:pre-client-start-backup:v1:goriragouu';
+async function main(){
+ const engine=process.env.BROWSER_ENGINE==='webkit'?webkit:chromium;
+ const browser=await (engine===webkit?webkit.launch():chromium.launch({executablePath:process.env.CHROMIUM_PATH,args:['--no-sandbox']}));
+ const context=await browser.newContext({serviceWorkers:'block'});
+ const unexpected=[];
+ try{
+  const files=Object.fromEntries(await Promise.all(['play-start-handoff.js','play-start-backup.js'].map(async file=>[file,await readFile(resolve(root,'src',file),'utf8')])));
+  const html=`<script type="module">
+   import {createPlayStartHandoff} from "/src/play-start-handoff.js";
+   window.calls=[];window.loads=0;window.events={timers:0};
+   window.handoff=createPlayStartHandoff({
+    get localStorage(){if(window.denied)throw new DOMException('fixture denies storage','SecurityError');return window.localStorage;},
+    indexedDB,crypto,navigator:{get onLine(){return !window.offline;}},document,
+    addEventListener:window.addEventListener.bind(window),dispatchEvent:window.dispatchEvent.bind(window),
+    clearTimeout(){},setTimeout(){window.events.timers++;return 1;},
+   },{enabled:true,now:()=>window.clock,
+      load:async()=>{window.loads++;return {PLAY_START_DURABLE_HANDOFF:1,recordPlayStart:(slug,options)=>{window.calls.push({slug,options});return true;}};}
+   });
+   </script>`;
+  await context.route('**/*',route=>{
+   const u=new URL(route.request().url());
+   if(u.origin===origin){
+    if(u.pathname==='/fixture')return route.fulfill({contentType:'text/html',body:html});
+    if(u.pathname.startsWith('/src/')&&files[u.pathname.slice(5)])
+      return route.fulfill({contentType:'text/javascript',body:files[u.pathname.slice(5)]});
+    if(u.pathname==='/favicon.ico')return route.fulfill({status:204});
+   }
+   unexpected.push(u.href);return route.abort();
+  });
+  await context.addInitScript(({begin})=>{
+   const p=new URLSearchParams(location.search);
+   window.denied=p.has('denied');
+   window.offline=p.has('offline');
+   window.clock=begin+(p.has('later')?120000:0);
+  },{begin});
+  async function open(query){const page=await context.newPage();await page.goto(origin+'/fixture?'+query);await page.waitForFunction(()=>window.handoff);await page.evaluate(()=>window.handoff.flush());return page;}
+  const empty=await open('denied');
+  assert.deepEqual(await empty.evaluate(()=>({calls,loads})),{calls:[],loads:0});
+  await empty.close();
+
+  const first=await open('denied&offline');
+  await first.evaluate(async id=>{handoff.record(id);await handoff.flush();},id);
+  assert.deepEqual(await first.evaluate(()=>({calls,loads})),{calls:[],loads:0});
+  await first.close();
+
+  const resumed=await open('denied&later');
+  const saved=await resumed.evaluate(async name=>{
+   const req=indexedDB.open(name);
+   const db=await new Promise((r,j)=>{req.onsuccess=()=>r(req.result);req.onerror=()=>j(req.error);});
+   try{
+    const q=db.transaction('receipts','readonly').objectStore('receipts').getAll();
+    return await new Promise((r,j)=>{q.onsuccess=()=>r(q.result);q.onerror=()=>j(q.error);});
+   }finally{db.close();}
+  },dbName);
+  assert.deepEqual(saved.map(JSON.parse),[{startedAt:begin,legacyAttempted:false}]);
+  assert.deepEqual(await resumed.evaluate(()=>({calls,timers:events.timers})),{calls:[],timers:0});
+  await resumed.evaluate(async()=>{
+     window.denied=false;
+     window.dispatchEvent(new Event('online'));
+     await handoff.flush();
+  });
+  assert.deepEqual(await resumed.evaluate(()=>calls),[{slug:'goriragouu',options:{id,mode:'default',startedAt:begin}}]);
+  await resumed.close();
+  const cleared=await open('later');
+  assert.deepEqual(await cleared.evaluate(()=>({calls,loads})),{calls:[],loads:0});
+  assert.deepEqual(unexpected,[]);
+  console.log('PASS '+(engine===webkit?'WebKit':'Chromium')+': original play receipt survives offline/denied tab close, sends once after durable handoff is possible, no external traffic.');
+ }finally{await browser.close();}
+}
+main().catch(error=>{console.error(error);process.exitCode=1;});

@@ -1,3 +1,5 @@
+import { createPlayStartBackup } from "./play-start-backup.js";
+
 const slug = "goriragouu";
 const keyPrefix = "goriragouu:play-start-handoff:v1:";
 const sharedURL = "https://chameleonjp-lab.github.io/chameleonjp_lab/play-start.js";
@@ -12,6 +14,12 @@ export function createPlayStartHandoff(win, {
   if (!enabled) return {record() {}, flush() {}};
   const memory = new Map();
   const createdHere = new Set();
+  const backup = createPlayStartBackup(win);
+  const backed = new Map();
+  const putting = new Map();
+  const conflicts = new Set();
+  const storageDeferred = new Set();
+  let restoring;
   let module;
   let task;
   let timer;
@@ -56,6 +64,40 @@ export function createPlayStartHandoff(win, {
       }
     } catch { report("start_storage_read_failed"); }
   }
+  function retainInBackup(id,receipt) {
+    if(!backup||putting.has(id))return;
+    const raw=JSON.stringify(receipt);
+    const write=backup.put(id,raw).then(()=>backed.set(id,raw))
+      .catch(()=>report("start_backup_write_failed")).finally(()=>putting.delete(id));
+    putting.set(id,write);
+  }
+  function recoverBackup() {
+    if(!backup)return;
+    restoring ??= (async()=>{
+      await Promise.all([...putting.values()]);
+      for(const [id,raw] of await backup.list()){
+        try{
+          const receipt=readReceipt(raw);
+          if(!pattern.test(id)||!receipt||typeof raw!=="string")continue;
+          if(memory.has(id)&&memory.get(id).startedAt!==receipt.startedAt){
+            conflicts.add(id);report("start_backup_identity_conflict");continue;
+          }
+          backed.set(id,raw);
+          remember(id,receipt);
+        }catch{report("invalid_start_retained");}
+      }
+    })().catch(()=>report("start_backup_read_failed")).finally(()=>{restoring=undefined;});
+    return restoring;
+  }
+  function canReadLocal() {
+    try {return !!win.localStorage&&typeof win.localStorage.length==="number";}
+    catch{return false;}
+  }
+  function canHandoff(id) {
+    // The synchronous shared API cannot promise that its own asynchronous
+    // fallback has committed. Keep our durable copy rather than retry forever.
+    return !conflicts.has(id)&&(!backed.has(id)||canReadLocal());
+  }
   function record(existing) {
     let id = existing;
     try { if (!id) id = win.crypto.randomUUID(); } catch {}
@@ -71,7 +113,7 @@ export function createPlayStartHandoff(win, {
       const receipt = {startedAt:now(), legacyAttempted:false};
       createdHere.add(id);
       memory.set(id,receipt);
-      persist(id,receipt);
+      if(!persist(id,receipt))retainInBackup(id,receipt);
     }
     void flush();
   }
@@ -110,10 +152,14 @@ export function createPlayStartHandoff(win, {
     return false;
   }
   function arm() {
-    if ((memory.size || needsSharedResume()) && win.navigator.onLine !== false)
+    if (([...memory.keys()].some(id=>canHandoff(id)&&!storageDeferred.has(id)) || needsSharedResume()) && win.navigator.onLine !== false)
       timer = win.setTimeout(flush, Math.max(1000, retryAt-now()));
   }
   function flush() {
+    if (backup&&!task) return recoverBackup().then(flushRecovered);
+    return flushRecovered();
+  }
+  function flushRecovered() {
     if (task) { followup = true; return task; }
     win.clearTimeout(timer);
     recover();
@@ -133,12 +179,14 @@ export function createPlayStartHandoff(win, {
           throw new Error("Shared legacy UUID support unavailable");
         }
         for (const id of memory.keys()) {
+          if(backed.has(id)||conflicts.has(id))continue;
           try { await legacyOnce(module,id); }
           catch { report("legacy_handoff_deferred"); }
         }
         throw new Error("Shared durable acknowledgement unavailable");
       }
       for (const id of memory.keys()) {
+        if(!canHandoff(id))continue;
         const handoff = async () => {
           try {
             const latest = readReceipt(win.localStorage.getItem(keyPrefix + id));
@@ -148,11 +196,22 @@ export function createPlayStartHandoff(win, {
           if (!receipt) return;
           const request = {id,mode:"default",startedAt:receipt.startedAt};
           if (receipt.legacyAttempted) request.legacyOwned = true;
+          if(backed.has(id)&&!persist(id,receipt)){
+            // A readable store can still reject writes (for example quota).
+            // Retry on a later page lifecycle rather than sending forever.
+            storageDeferred.add(id);return;
+          }
+          storageDeferred.delete(id);
           if (await module.recordPlayStart(slug,request) !== true)
             throw new Error("Shared durable acknowledgement unavailable");
           // Clear only this copy, after the shared code proved durable ownership.
           try { win.localStorage.removeItem(keyPrefix + id); }
           catch { report("start_storage_cleanup_failed"); }
+          const raw=backed.get(id);
+          if(raw!==undefined){
+            try {await backup.removeIfEqual(id,raw);backed.delete(id);}
+            catch {report("start_backup_cleanup_failed");}
+          }
           memory.delete(id);
           createdHere.delete(id);
         };
@@ -180,6 +239,7 @@ export function createPlayStartHandoff(win, {
   win.addEventListener("online", flush);
   win.addEventListener("pageshow", flush);
   win.addEventListener("pagehide", flush);
+  win.document?.addEventListener("visibilitychange",()=>{if(win.document.visibilityState==="visible")void flush();});
   void flush();
   return {record, flush};
 }
