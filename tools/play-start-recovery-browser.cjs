@@ -26,6 +26,7 @@ async function main(){
    },{enabled:true,now:()=>window.clock,
       load:async()=>{
        window.loads++;
+       if(window.flaky && window.loads===1) throw new Error("Fixture first import stalled");
        const recordPlayStart=(slug,options)=>{
         const receipt={slug,options};window.calls.push(receipt);
         if(!window.acknowledge)return false;
@@ -57,6 +58,7 @@ async function main(){
    window.offline=p.has('offline');
    window.acknowledge=!p.has('later');
    window.modern=p.has('modern');
+   window.flaky=p.has('flaky');
    window.clock=begin+(p.has('later')?120000:0);
   },{begin});
   async function open(query,settle=true){const page=await context.newPage();await page.goto(origin+'/fixture?'+query);await page.waitForFunction(()=>window.handoff);if(settle)await page.evaluate(()=>window.handoff.flush());return page;}
@@ -115,9 +117,25 @@ async function main(){
   await modern.evaluate(async()=>{window.finishSharedSave(true);await handoff.flush();});
   assert.deepEqual(await modern.evaluate(()=>({calls,confirmed,denied})),{calls:[modernReceipt,modernReceipt],confirmed:[modernReceipt],denied:true});
   assert.equal((await stored(modern)).length,0,'a committed shared write permits removing only the old copy');
+  await modern.close();
+  const flakyId='93f1e99b-1546-4a6f-8870-001123456791';
+  const seeded=await open('denied&offline');
+  await seeded.evaluate(async id=>{handoff.record(id);await handoff.flush();},flakyId);
+  await seeded.close();
+  const flaky=await open('denied&later&modern&flaky');
+  assert.deepEqual(await flaky.evaluate(()=>({loads,calls})),{loads:1,calls:[]});
+  assert.ok(await flaky.evaluate(()=>events.timers>0),'a failed first import must schedule a retry before capability is known');
+  assert.equal((await stored(flaky)).length,1);
+  await flaky.evaluate(async()=>{await handoff.flush();});
+  assert.equal(await flaky.evaluate(()=>loads),1,'retry backoff stays in effect');
+  await flaky.evaluate(()=>{window.clock+=61_000;void handoff.flush();});
+  await flaky.waitForFunction(()=>typeof window.finishSharedSave==='function');
+  await flaky.evaluate(async()=>{window.finishSharedSave(true);await handoff.flush();});
+  assert.deepEqual(await flaky.evaluate(()=>confirmed),[{slug:'goriragouu',options:{id:flakyId,mode:'default',startedAt:begin}}]);
+  assert.equal((await stored(flaky)).length,0);
   // The game backup is now empty. The next home must still wake the
   // shared sender using its own pending outbox marker, not a new play.
-  await modern.evaluate(async()=>{
+  await flaky.evaluate(async()=>{
     async function seed(name,store,entry,keyPath){
       const req=indexedDB.open(name,1);
       req.onupgradeneeded=()=>req.result.createObjectStore(store,{keyPath});
@@ -131,7 +149,7 @@ async function main(){
     await seed('chameleonjp-lab-play-start-fallback-v1','receipts',{id:'batch-used',used:true},'id');
     await seed('chameleonjp-lab-play-start-batch-v2','buckets',{key:'fixture-pending',total:1,ack:0},'key');
   });
-  await modern.close();
+  await flaky.close();
   const markerOnly=await open('denied&later&modern');
   assert.deepEqual(await markerOnly.evaluate(()=>({loads,calls,denied})),{loads:1,calls:[],denied:true});
   assert.deepEqual(unexpected,[]);
