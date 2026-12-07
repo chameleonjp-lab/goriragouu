@@ -1,4 +1,5 @@
 import { createPlayStartBackup } from "./play-start-backup.js";
+import { hasPendingPlayStartJournal } from "./play-start-recovery.js";
 
 const slug = "goriragouu";
 const keyPrefix = "goriragouu:play-start-handoff:v1:";
@@ -19,7 +20,7 @@ export function createPlayStartHandoff(win, {
   const putting = new Map();
   const conflicts = new Set();
   const storageDeferred = new Set();
-  let restoring;
+  let restoring, sharedProof = false;
   let module;
   let task;
   let timer;
@@ -86,6 +87,7 @@ export function createPlayStartHandoff(win, {
           remember(id,receipt);
         }catch{report("invalid_start_retained");}
       }
+      if(!module&&win.navigator.onLine!==false&&!needsSharedResume()) sharedProof=await hasPendingPlayStartJournal(win);
     })().catch(()=>report("start_backup_read_failed")).finally(()=>{restoring=undefined;});
     return restoring;
   }
@@ -141,6 +143,7 @@ export function createPlayStartHandoff(win, {
   }
   function needsSharedResume() {
     if (module) return false;
+    if (sharedProof) return true;
     try {
       if (win.localStorage.getItem("chameleonjp-lab:play-start-batch-used:v2") === "1") return true;
       for (let i=0; i<win.localStorage.length; i++) {

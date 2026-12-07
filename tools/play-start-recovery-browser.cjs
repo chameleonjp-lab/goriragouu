@@ -14,7 +14,7 @@ async function main(){
  const context=await browser.newContext({serviceWorkers:'block'});
  const unexpected=[];
  try{
-  const files=Object.fromEntries(await Promise.all(['play-start-handoff.js','play-start-backup.js'].map(async file=>[file,await readFile(resolve(root,'src',file),'utf8')])));
+  const files=Object.fromEntries(await Promise.all(['play-start-handoff.js','play-start-backup.js','play-start-recovery.js'].map(async file=>[file,await readFile(resolve(root,'src',file),'utf8')])));
   const html=`<script type="module">
    import {createPlayStartHandoff} from "/src/play-start-handoff.js";
    window.calls=[];window.confirmed=[];window.loads=0;window.events={timers:0};
@@ -110,6 +110,25 @@ async function main(){
   await modern.evaluate(async()=>{window.finishSharedSave();await handoff.flush();});
   assert.deepEqual(await modern.evaluate(()=>({calls,confirmed,denied})),{calls:[modernReceipt],confirmed:[modernReceipt],denied:true});
   assert.equal((await stored(modern)).length,0,'a committed shared write permits removing only the old copy');
+  // The game backup is now empty. The next home must still wake the
+  // shared sender using its own pending outbox marker, not a new play.
+  await modern.evaluate(async()=>{
+    async function seed(name,store,entry,keyPath){
+      const req=indexedDB.open(name,1);
+      req.onupgradeneeded=()=>req.result.createObjectStore(store,{keyPath});
+      const db=await new Promise((r,j)=>{req.onsuccess=()=>r(req.result);req.onerror=()=>j(req.error);});
+      try{
+        const tx=db.transaction(store,'readwrite');
+        const done=new Promise((r,j)=>{tx.oncomplete=r;tx.onabort=()=>j(tx.error);});
+        tx.objectStore(store).put(entry);await done;
+      }finally{db.close();}
+    }
+    await seed('chameleonjp-lab-play-start-fallback-v1','receipts',{id:'batch-used',used:true},'id');
+    await seed('chameleonjp-lab-play-start-batch-v2','buckets',{key:'fixture-pending',total:1,ack:0},'key');
+  });
+  await modern.close();
+  const markerOnly=await open('denied&later&modern');
+  assert.deepEqual(await markerOnly.evaluate(()=>({loads,calls,denied})),{loads:1,calls:[],denied:true});
   assert.deepEqual(unexpected,[]);
   console.log('PASS '+(engine===webkit?'WebKit':'Chromium')+': original play receipt survives offline/denied tab close, sends once after durable handoff is possible, no external traffic.');
  }finally{await browser.close();}
