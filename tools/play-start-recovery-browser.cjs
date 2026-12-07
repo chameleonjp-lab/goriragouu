@@ -16,14 +16,14 @@ async function main(){
   const files=Object.fromEntries(await Promise.all(['play-start-handoff.js','play-start-backup.js'].map(async file=>[file,await readFile(resolve(root,'src',file),'utf8')])));
   const html=`<script type="module">
    import {createPlayStartHandoff} from "/src/play-start-handoff.js";
-   window.calls=[];window.loads=0;window.events={timers:0};
+   window.calls=[];window.confirmed=[];window.loads=0;window.events={timers:0};
    window.handoff=createPlayStartHandoff({
     get localStorage(){if(window.denied)throw new DOMException('fixture denies storage','SecurityError');return window.localStorage;},
     indexedDB,crypto,navigator:{get onLine(){return !window.offline;}},document,
     addEventListener:window.addEventListener.bind(window),dispatchEvent:window.dispatchEvent.bind(window),
     clearTimeout(){},setTimeout(){window.events.timers++;return 1;},
    },{enabled:true,now:()=>window.clock,
-      load:async()=>{window.loads++;return {PLAY_START_DURABLE_HANDOFF:1,recordPlayStart:(slug,options)=>{window.calls.push({slug,options});return true;}};}
+      load:async()=>{window.loads++;return {PLAY_START_DURABLE_HANDOFF:1,recordPlayStart:(slug,options)=>{const receipt={slug,options};window.calls.push(receipt);if(!window.acknowledge)return false;window.confirmed.push(receipt);return true;}};}
    });
    </script>`;
   await context.route('**/*',route=>{
@@ -40,6 +40,7 @@ async function main(){
    const p=new URLSearchParams(location.search);
    window.denied=p.has('denied');
    window.offline=p.has('offline');
+   window.acknowledge=!p.has('later');
    window.clock=begin+(p.has('later')?120000:0);
   },{begin});
   async function open(query){const page=await context.newPage();await page.goto(origin+'/fixture?'+query);await page.waitForFunction(()=>window.handoff);await page.evaluate(()=>window.handoff.flush());return page;}
@@ -53,7 +54,7 @@ async function main(){
   await first.close();
 
   const resumed=await open('denied&later');
-  const saved=await resumed.evaluate(async name=>{
+  const stored=page=>page.evaluate(async name=>{
    const req=indexedDB.open(name);
    const db=await new Promise((r,j)=>{req.onsuccess=()=>r(req.result);req.onerror=()=>j(req.error);});
    try{
@@ -61,14 +62,24 @@ async function main(){
     return await new Promise((r,j)=>{q.onsuccess=()=>r(q.result);q.onerror=()=>j(q.error);});
    }finally{db.close();}
   },dbName);
-  assert.deepEqual(saved.map(JSON.parse),[{startedAt:begin,legacyAttempted:false}]);
+  assert.deepEqual((await stored(resumed)).map(JSON.parse),[{startedAt:begin,legacyAttempted:false}]);
   assert.deepEqual(await resumed.evaluate(()=>({calls,timers:events.timers})),{calls:[],timers:0});
   await resumed.evaluate(async()=>{
      window.denied=false;
      window.dispatchEvent(new Event('online'));
      await handoff.flush();
   });
-  assert.deepEqual(await resumed.evaluate(()=>calls),[{slug:'goriragouu',options:{id,mode:'default',startedAt:begin}}]);
+  const receipt={slug:'goriragouu',options:{id,mode:'default',startedAt:begin}};
+  assert.deepEqual(await resumed.evaluate(()=>({calls,confirmed})),{calls:[receipt],confirmed:[]});
+  assert.equal((await stored(resumed)).length,1,'no durable acknowledgment means backup stays');
+  await resumed.evaluate(async()=>{
+    window.acknowledge=true;
+    await handoff.flush(); // immediate retry must respect backoff
+  });
+  assert.equal(await resumed.evaluate(()=>calls.length),1);
+  await resumed.evaluate(async()=>{window.clock+=61_000;await handoff.flush();});
+  assert.deepEqual(await resumed.evaluate(()=>({calls,confirmed})),{calls:[receipt,receipt],confirmed:[receipt]});
+  assert.equal((await stored(resumed)).length,0);
   await resumed.close();
   const cleared=await open('later');
   assert.deepEqual(await cleared.evaluate(()=>({calls,loads})),{calls:[],loads:0});
