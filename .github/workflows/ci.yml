@@ -29,9 +29,9 @@ jobs:
       - name: Install pinned test-only dependencies
         run: npm install --no-save --package-lock=false --ignore-scripts playwright@1.62.1 three@0.185.1
       - name: Chromium integration with mocked rankings
-        run: node tools/browser-smoke.cjs && node tools/play-start-recovery-browser.cjs
+        run: node tools/browser-smoke.cjs && node tools/play-start-recovery-browser.cjs && node tools/play-start-ui.cjs
       - name: WebKit integration with mocked rankings
-        run: BROWSER_ENGINE=webkit node tools/browser-smoke.cjs && BROWSER_ENGINE=webkit node tools/play-start-recovery-browser.cjs
+        run: BROWSER_ENGINE=webkit node tools/browser-smoke.cjs && BROWSER_ENGINE=webkit node tools/play-start-recovery-browser.cjs && BROWSER_ENGINE=webkit node tools/play-start-ui.cjs
       - name: Preserve isolated share screenshots
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
