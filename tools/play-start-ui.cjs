@@ -69,6 +69,11 @@ async function until(check,message){for(let i=0;i<240;i++){const v=await check()
    assert.match(id,/^[0-9a-f-]{36}$/);
    if(name)assert.equal(id,await p.evaluate(()=>window.__testGame.scorePlay.id));
    ids.push(id);
+   await p.locator('#pause-button').click();
+   await until(()=>p.evaluate(()=>window.__testGame.mode==='paused'),'battle pause did not take effect');
+   await p.locator('#resume-button').click();
+   await until(()=>p.evaluate(()=>window.__testGame.mode==='playing'),'battle did not resume');
+   assert.equal(receipts.length,wanted,'resuming a started battle must not issue a second start');
    await p.close();
   }
   assert.equal(new Set(ids).size,2);
