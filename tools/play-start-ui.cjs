@@ -48,12 +48,18 @@ async function until(check,message){for(let i=0;i<240;i++){const v=await check()
   const opened=async()=>{const p=await ctx.newPage();
    await p.goto(gameUrl);
    await until(()=>p.evaluate(()=>window.__GORILLA_RAIN_READY__===true),'game must initialize');
+   await p.evaluate(()=>{
+    const handoff=window.__testGame.startHandoff, original=handoff.record.bind(handoff);
+    window.fixtureStartCalls=[];
+    handoff.record=(...args)=>{window.fixtureStartCalls.push(args);return original(...args);};
+   });
    return p;
   };
   const early=await opened();assert.equal(receipts.length,0);
   await early.locator('#start-button').click();
   await early.locator('#pause-button').click();
   await until(()=>early.evaluate(()=>window.__testGame.mode==='paused'),'countdown was not paused');
+  assert.equal(await early.evaluate(()=>window.fixtureStartCalls.length),0,'paused countdown must not call the start hook');
   assert.equal(receipts.length,0,'pausing the countdown does not record a start');
   await early.close();
   const ids=[];
@@ -64,6 +70,7 @@ async function until(check,message){for(let i=0;i<240;i++){const v=await check()
    const wanted=receipts.length+1;
    await until(()=>p.evaluate(()=>window.__testGame.mode==='playing'),'real play must begin');
    await until(()=>receipts.length===wanted,'real play must produce one start');
+   assert.equal(await p.evaluate(()=>window.fixtureStartCalls.length),1,'first real play must invoke start once');
    const id=receipts.at(-1).options.id;
    assert.equal(receipts.at(-1).slug,'goriragouu');
    assert.match(id,/^[0-9a-f-]{36}$/);
@@ -73,6 +80,7 @@ async function until(check,message){for(let i=0;i<240;i++){const v=await check()
    await until(()=>p.evaluate(()=>window.__testGame.mode==='paused'),'battle pause did not take effect');
    await p.locator('#resume-button').click();
    await until(()=>p.evaluate(()=>window.__testGame.mode==='playing'),'battle did not resume');
+   assert.equal(await p.evaluate(()=>window.fixtureStartCalls.length),1,'resume must not call the start hook again');
    assert.equal(receipts.length,wanted,'resuming a started battle must not issue a second start');
    await p.close();
   }
