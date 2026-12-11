@@ -99,6 +99,29 @@ async function main(){
     [{slug:'goriragouu',options:{id:readId,mode:'default',startedAt:begin}}]);
   await readRetry.close();
 
+  const limitId='93f1e99b-1546-4a6f-8870-001123456798';
+  const beforeLimit=await open('denied&offline');
+  await beforeLimit.evaluate(async id=>{handoff.record(id);await handoff.flush();},limitId);
+  await beforeLimit.close();
+  const exhausted=await open('denied&modern&failBackupScan',false);
+  for(const ms of [15_000,30_000,60_000]){
+    await exhausted.waitForFunction(()=>window.backupRetryCallbacks.length===1);
+    assert.deepEqual(await exhausted.evaluate(()=>backupRetryCallbacks.map(t=>t.ms)),[ms]);
+    await exhausted.evaluate(async()=>{
+      const timer=backupRetryCallbacks.shift();window.clock+=timer.ms;void timer.fn();
+      await handoff.flush(); // join the IndexedDB attempt before checking the next delay
+    });
+  }
+  assert.deepEqual(await exhausted.evaluate(()=>({loads,calls,delays:backupRetryCallbacks.map(t=>t.ms)})),
+    {loads:0,calls:[],delays:[]});
+  await exhausted.close();
+  const laterRead=await open('denied&modern',false);
+  await laterRead.waitForFunction(()=>typeof window.finishSharedSave==='function');
+  await laterRead.evaluate(async()=>{finishSharedSave(true);await handoff.flush();});
+  assert.deepEqual(await laterRead.evaluate(()=>confirmed),
+    [{slug:'goriragouu',options:{id:limitId,mode:'default',startedAt:begin}}]);
+  await laterRead.close();
+
   const first=await open('denied&offline');
   await first.evaluate(async id=>{handoff.record(id);await handoff.flush();},id);
   assert.deepEqual(await first.evaluate(()=>({calls,loads})),{calls:[],loads:0});
