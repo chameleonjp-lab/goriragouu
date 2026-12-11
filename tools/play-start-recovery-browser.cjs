@@ -17,12 +17,21 @@ async function main(){
   const files=Object.fromEntries(await Promise.all(['play-start-handoff.js','play-start-backup.js','play-start-recovery.js'].map(async file=>[file,await readFile(resolve(root,'src',file),'utf8')])));
   const html=`<script type="module">
    import {createPlayStartHandoff} from "/src/play-start-handoff.js";
-   window.calls=[];window.confirmed=[];window.loads=0;window.events={timers:0};
+   window.calls=[];window.confirmed=[];window.loads=0;window.events={timers:0};window.backupRetryCallbacks=[];
    window.handoff=createPlayStartHandoff({
     get localStorage(){if(window.denied)throw new DOMException('fixture denies storage','SecurityError');return window.localStorage;},
-    indexedDB,crypto,navigator:{locks:window.navigator.locks,get onLine(){return !window.offline;}},document,
+    indexedDB:{open(...args){
+      if(args[0]===${JSON.stringify(dbName)}&&window.failBackupScan>0){
+        throw new DOMException("fixture temporarily blocks a backup read","InvalidStateError");
+      }
+      return indexedDB.open(...args);
+    }},crypto,navigator:{locks:window.navigator.locks,get onLine(){return !window.offline;}},document,
     addEventListener:window.addEventListener.bind(window),dispatchEvent:window.dispatchEvent.bind(window),
-    clearTimeout(){},setTimeout(){window.events.timers++;return 1;},
+    clearTimeout(){},setTimeout(fn,ms){
+      window.events.timers++;
+      if(window.captureReadTimers)window.backupRetryCallbacks.push({fn,ms});
+      return 1;
+    },
    },{enabled:true,now:()=>window.clock,
       load:async()=>{
        window.loads++;
@@ -66,12 +75,29 @@ async function main(){
    window.modern=p.has('modern');
    window.flaky=p.has('flaky');
    window.waitLoad=p.has('waitLoad');
+   window.captureReadTimers=p.has('failBackupScan');
+   window.failBackupScan=window.captureReadTimers?1:0;
    window.clock=begin+(p.has('later')?120000:0);
   },{begin});
   async function open(query,settle=true){const page=await context.newPage();await page.goto(origin+'/fixture?'+query);await page.waitForFunction(()=>window.handoff);if(settle)await page.evaluate(()=>window.handoff.flush());return page;}
   const empty=await open('denied');
   assert.deepEqual(await empty.evaluate(()=>({calls,loads})),{calls:[],loads:0});
   await empty.close();
+
+  const readId='93f1e99b-1546-4a6f-8870-001123456797';
+  const beforeRead=await open('denied&offline');
+  await beforeRead.evaluate(async id=>{handoff.record(id);await handoff.flush();},readId);
+  await beforeRead.close();
+  const readRetry=await open('denied&modern&failBackupScan',false);
+  await readRetry.waitForFunction(()=>window.backupRetryCallbacks.length===1);
+  assert.deepEqual(await readRetry.evaluate(()=>({loads,calls,delays:backupRetryCallbacks.map(t=>t.ms)})),
+    {loads:0,calls:[],delays:[15_000]});
+  await readRetry.evaluate(()=>{const timer=backupRetryCallbacks.shift();window.clock+=timer.ms;window.failBackupScan=0;void timer.fn();});
+  await readRetry.waitForFunction(()=>typeof window.finishSharedSave==='function');
+  await readRetry.evaluate(async()=>{finishSharedSave(true);await handoff.flush();});
+  assert.deepEqual(await readRetry.evaluate(()=>confirmed),
+    [{slug:'goriragouu',options:{id:readId,mode:'default',startedAt:begin}}]);
+  await readRetry.close();
 
   const first=await open('denied&offline');
   await first.evaluate(async id=>{handoff.record(id);await handoff.flush();},id);
