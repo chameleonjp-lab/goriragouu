@@ -211,6 +211,31 @@ async function main(){
   });
   assert.deepEqual(await slow.evaluate(()=>calls),[],'stale IndexedDB snapshots must not hand off a receipt a second time');
   await fast.close();await slow.close();
+
+  const changedId='93f1e99b-1546-4a6f-8870-001123456796';
+  const source=await open('offline&denied');
+  await source.evaluate(async id=>{handoff.record(id);await handoff.flush();},changedId);
+  const awaiting=await open('denied&modern&waitLoad',false);
+  await awaiting.waitForFunction(()=>typeof window.resumeLoad==='function');
+  const replacement={startedAt:begin+1000,legacyAttempted:true};
+  await source.evaluate(async ({name,id,replacement})=>{
+    const req=indexedDB.open(name);
+    const db=await new Promise((resolve,reject)=>{req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});
+    try{
+      const tx=db.transaction('receipts','readwrite');
+      const done=new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);});
+      tx.objectStore('receipts').put(JSON.stringify(replacement),id);
+      await done;
+    }finally{db.close();}
+  },{name:dbName,id:changedId,replacement});
+  await awaiting.evaluate(async()=>{
+   resumeLoad();
+   const stop=setInterval(()=>window.finishSharedSave?.(true),10);
+   try{await handoff.flush();}finally{clearInterval(stop);}
+  });
+  assert.deepEqual(await awaiting.evaluate(()=>calls),[],'a changed receipt must not be sent using an older identity');
+  assert.deepEqual((await stored(source)).map(JSON.parse),[replacement],'do not erase the changed receipt');
+  await source.close();await awaiting.close();
   assert.deepEqual(unexpected,[]);
   console.log('PASS '+(engine===webkit?'WebKit':'Chromium')+': original play receipt survives offline/denied tab close, sends once after durable handoff is possible, no external traffic.');
  }finally{await browser.close();}
