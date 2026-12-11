@@ -122,6 +122,31 @@ async function main(){
     [{slug:'goriragouu',options:{id:limitId,mode:'default',startedAt:begin}}]);
   await laterRead.close();
 
+  const ambiguousId='93f1e99b-1546-4a6f-8870-001123456799';
+  const localKey='goriragouu:play-start-handoff:v1:'+ambiguousId;
+  const sourceAmbiguous=await open('denied&offline');
+  await sourceAmbiguous.evaluate(async ({id,key,begin})=>{
+    handoff.record(id);await handoff.flush();
+    localStorage.setItem(key,JSON.stringify({startedAt:begin+2000,legacyAttempted:false}));
+  },{id:ambiguousId,key:localKey,begin});
+  const ambiguous=await open('failBackupScan');
+  assert.deepEqual(await ambiguous.evaluate(()=>({loads,calls,delays:backupRetryCallbacks.map(t=>t.ms)})),
+    {loads:0,calls:[],delays:[15_000]},'do not offer the local copy when the backup is unreadable');
+  await ambiguous.evaluate(()=>{const timer=backupRetryCallbacks.shift();window.clock+=timer.ms;window.failBackupScan=0;void timer.fn();});
+  await ambiguous.evaluate(()=>handoff.flush());
+  assert.deepEqual(await ambiguous.evaluate(()=>calls),[],'both copies conflict even after read recovery');
+  assert.equal(await ambiguous.evaluate(key=>JSON.parse(localStorage.getItem(key)).startedAt,localKey),begin+2000);
+  // Remove the conflicting value only in this isolated browser fixture; the
+  // separate real receipt must still be available after reopening.
+  await sourceAmbiguous.evaluate(key=>localStorage.removeItem(key),localKey);
+  await sourceAmbiguous.close();await ambiguous.close();
+  const preserved=await open('denied&modern',false);
+  await preserved.waitForFunction(()=>typeof window.finishSharedSave==='function');
+  await preserved.evaluate(async()=>{finishSharedSave(true);await handoff.flush();});
+  assert.deepEqual(await preserved.evaluate(()=>confirmed),
+    [{slug:'goriragouu',options:{id:ambiguousId,mode:'default',startedAt:begin}}]);
+  await preserved.close();
+
   const first=await open('denied&offline');
   await first.evaluate(async id=>{handoff.record(id);await handoff.flush();},id);
   assert.deepEqual(await first.evaluate(()=>({calls,loads})),{calls:[],loads:0});
