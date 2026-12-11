@@ -26,6 +26,7 @@ async function main(){
    },{enabled:true,now:()=>window.clock,
       load:async()=>{
        window.loads++;
+       if(window.waitLoad)await new Promise(resolve=>window.resumeLoad=resolve);
        if(window.flaky && window.loads===1) throw new Error("Fixture first import stalled");
        const recordPlayStart=(slug,options)=>{
         const receipt={slug,options};window.calls.push(receipt);
@@ -64,6 +65,7 @@ async function main(){
    window.acknowledge=!p.has('later');
    window.modern=p.has('modern');
    window.flaky=p.has('flaky');
+   window.waitLoad=p.has('waitLoad');
    window.clock=begin+(p.has('later')?120000:0);
   },{begin});
   async function open(query,settle=true){const page=await context.newPage();await page.goto(origin+'/fixture?'+query);await page.waitForFunction(()=>window.handoff);if(settle)await page.evaluate(()=>window.handoff.flush());return page;}
@@ -188,6 +190,27 @@ async function main(){
   const changed=await tab.evaluate(({prefix,held})=>JSON.parse(localStorage.getItem(prefix+held)),{prefix,held});
   assert.deepEqual(changed,{startedAt:begin,legacyAttempted:true});
   await a.close();await tab.close();
+  const pendingId='93f1e99b-1546-4a6f-8870-001123456795';
+  const seed=await open('offline&denied');
+  await seed.evaluate(async id=>{handoff.record(id);await handoff.flush();},pendingId);
+  assert.equal((await stored(seed)).length,1);
+  await seed.close();
+  const slow=await open('denied&modern&waitLoad',false);
+  await slow.waitForFunction(()=>typeof window.resumeLoad==='function');
+  const fast=await open('denied&modern',false);
+  await fast.waitForFunction(()=>typeof window.finishSharedSave==='function');
+  await fast.evaluate(async()=>{finishSharedSave(true);await handoff.flush();});
+  assert.deepEqual(await fast.evaluate(()=>confirmed),[{slug:'goriragouu',options:{id:pendingId,mode:'default',startedAt:begin}}]);
+  assert.equal((await stored(fast)).length,0);
+  await slow.evaluate(async()=>{
+   resumeLoad();
+   // If the old tab attempts a second durable write, finish it so the test
+   // fails on the duplicate assertion, not on a timeout.
+   const stop=setInterval(()=>window.finishSharedSave?.(true),10);
+   try{await handoff.flush();}finally{clearInterval(stop);}
+  });
+  assert.deepEqual(await slow.evaluate(()=>calls),[],'stale IndexedDB snapshots must not hand off a receipt a second time');
+  await fast.close();await slow.close();
   assert.deepEqual(unexpected,[]);
   console.log('PASS '+(engine===webkit?'WebKit':'Chromium')+': original play receipt survives offline/denied tab close, sends once after durable handoff is possible, no external traffic.');
  }finally{await browser.close();}

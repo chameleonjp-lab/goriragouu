@@ -209,6 +209,24 @@ export function createPlayStartHandoff(win, {
               memory.delete(id);return;
             }
           }catch{conflicts.add(id);report("invalid_start_retained");return;}
+          if (backed.has(id)) {
+            // The module can finish loading after another tab transfers this
+            // copy. Re-read the exact ID inside the per-receipt lock.
+            const expected = backed.get(id);
+            const current = await backup.read(id);
+            if (current === undefined) {
+              backed.delete(id);
+              if (typeof snapshot !== "string") {
+                memory.delete(id);
+                createdHere.delete(id);
+                return;
+              }
+            } else if (current !== expected) {
+              conflicts.add(id);
+              report("start_backup_identity_conflict");
+              return;
+            }
+          }
           const receipt = memory.get(id);
           if (!receipt) return;
           const request = {id,mode:"default",startedAt:receipt.startedAt};

@@ -46,6 +46,12 @@ export function createPlayStartBackup(host) {
         };
       });
     },
+    read(id){
+      return run('readonly',false,(store,result)=>{
+        const req=store.get(id);
+        req.onsuccess=()=>result(req.result);
+      });
+    },
     list(){
       return run('readonly',false,(store,result)=>{
         const rows=[],req=store.openCursor();
