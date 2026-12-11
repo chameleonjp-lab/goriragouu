@@ -63,7 +63,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Reject superseded revision
+      - name: Reject superseded revision and identify the Pages route
+        id: route
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET_SHA: ${{ github.sha }}
@@ -95,16 +96,30 @@ jobs:
             exit 1
           fi
 
-          if ! source="$(gh api repos/${{ github.repository }}/pages --jq 'if .build_type == null then empty else .build_type end' 2>"$api_error")"; then
+          if ! route="$(gh api repos/${{ github.repository }}/pages --jq '[.build_type // "", .source.branch // "", .source.path // ""]|@tsv' 2>"$api_error")"; then
             report_api_error Pages
             exit 1
           fi
+          IFS=$'\t' read -r source source_branch source_path <<< "$route"
           case "$source" in
-            workflow) ;;
-            legacy) echo '::error::Pages gate: legacy publishing source.'; exit 1 ;;
+            workflow) echo 'route=workflow' >> "$GITHUB_OUTPUT" ;;
+            legacy)
+              if [[ "$source_branch" != main || "$source_path" != / ]]; then
+                echo '::error::Pages gate: legacy source is not main root.'
+                exit 1
+              fi
+              echo 'route=legacy' >> "$GITHUB_OUTPUT"
+              ;;
             '') echo '::error::Pages gate: missing publishing source.'; exit 1 ;;
             *) echo '::error::Pages gate: unsupported publishing source.'; exit 1 ;;
           esac
+      - name: Verify the exact revision built by branch-based Pages
+        if: steps.route.outputs.route == 'legacy'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ github.sha }}
+        run: node tools/verify-legacy-pages.mjs
       - name: Deploy
+        if: steps.route.outputs.route == 'workflow'
         id: deployment
         uses: actions/deploy-pages@v4
