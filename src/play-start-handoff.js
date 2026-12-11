@@ -75,7 +75,8 @@ export function createPlayStartHandoff(win, {
     putting.set(id,write);
   }
   function recoverBackup() {
-    if(!backup || backupRetry !== undefined)return Promise.resolve();
+    if(!backup)return Promise.resolve(true);
+    if(backupRetry !== undefined)return Promise.resolve(false);
     restoring ??= (async()=>{
       await Promise.all([...putting.values()]);
       let rows;
@@ -92,7 +93,7 @@ export function createPlayStartHandoff(win, {
             void flush();
           }, backupRetryDelays[backupFailures++]);
         }
-        return;
+        return false;
       }
       for(const [id,raw] of rows){
         try{
@@ -106,7 +107,8 @@ export function createPlayStartHandoff(win, {
         }catch{report("invalid_start_retained");}
       }
       if(!module&&win.navigator.onLine!==false&&!needsSharedResume()) sharedProof=await hasPendingPlayStartJournal(win);
-    })().catch(()=>report("start_backup_read_failed")).finally(()=>{restoring=undefined;});
+      return true;
+    })().catch(()=>{report("start_backup_read_failed");return false;}).finally(()=>{restoring=undefined;});
     return restoring;
   }
   function canReadLocal() {
@@ -179,7 +181,8 @@ export function createPlayStartHandoff(win, {
       timer = win.setTimeout(flush, Math.max(1000, retryAt-now()));
   }
   function flush() {
-    if (backup&&!task) return recoverBackup().then(flushRecovered);
+    // An unchecked backup can contain the same ID with an incompatible timestamp.
+    if (backup&&!task) return recoverBackup().then(ready=>ready ? flushRecovered() : undefined);
     return flushRecovered();
   }
   function flushRecovered() {
