@@ -21,6 +21,8 @@ export function createPlayStartHandoff(win, {
   const conflicts = new Set();
   const storageDeferred = new Set();
   let restoring, sharedProof = false, lastModuleCouldConfirm;
+  let backupRetry, backupFailures = 0;
+  const backupRetryDelays = [15_000, 30_000, 60_000];
   let module;
   let task;
   let timer;
@@ -73,10 +75,26 @@ export function createPlayStartHandoff(win, {
     putting.set(id,write);
   }
   function recoverBackup() {
-    if(!backup)return;
+    if(!backup || backupRetry !== undefined)return Promise.resolve();
     restoring ??= (async()=>{
       await Promise.all([...putting.values()]);
-      for(const [id,raw] of await backup.list()){
+      let rows;
+      try {
+        rows = await backup.list();
+        backupFailures = 0;
+      } catch {
+        report("start_backup_read_failed");
+        // An empty memory queue after a failed read does not prove the backup
+        // was empty. Retry the local read, not the network, while the page is open.
+        if (win.navigator.onLine !== false && backupFailures < backupRetryDelays.length) {
+          backupRetry = win.setTimeout(() => {
+            backupRetry = undefined;
+            void flush();
+          }, backupRetryDelays[backupFailures++]);
+        }
+        return;
+      }
+      for(const [id,raw] of rows){
         try{
           const receipt=readReceipt(raw);
           if(!pattern.test(id)||!receipt||typeof raw!=="string")continue;
