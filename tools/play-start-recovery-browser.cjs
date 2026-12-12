@@ -327,6 +327,18 @@ async function main(){
     const retry=storageRetryCallbacks.shift();
     await retry.fn();
    },side);
+   if(side==='backup'){
+    // The timer is fire-and-forget; observe the transaction rather than
+    // closing mid-write or calling flush yourself to make the test pass.
+    await tab.waitForFunction(async ({id,dbName})=>{
+     const req=indexedDB.open(dbName);
+     const db=await new Promise((resolve,reject)=>{req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});
+     try {
+      const read=db.transaction('receipts').objectStore('receipts').get(id);
+      return await new Promise((resolve,reject)=>{read.onsuccess=()=>resolve(typeof read.result==='string');read.onerror=()=>reject(read.error);});
+     }finally{db.close();}
+    },{id,dbName},{polling:50,timeout:5000});
+   }
    assert.equal(await tab.evaluate(()=>loads),0);
    await tab.close();
    const reopened=await open('offline');
@@ -344,6 +356,20 @@ async function main(){
    assert.equal(await reopened.evaluate(()=>loads),0);
    await reopened.close();
   }
+  const collision=await open('offline&denied&failFactory');
+  const collisionId='db513833-ae0f-4fcc-a037-a67aec55658d';
+  await collision.evaluate(async id=>{handoff.record(id);await handoff.flush();},collisionId);
+  await collision.waitForFunction(()=>storageRetryCallbacks.length===1);
+  const left=await collision.evaluate(({id,begin})=>{
+   window.denied=false;window.clock+=30000;
+   const key='goriragouu:play-start-handoff:v1:'+id;
+   const older={startedAt:begin-60_000,legacyAttempted:true};
+   localStorage.setItem(key,JSON.stringify(older));
+   storageRetryCallbacks.shift().fn();
+   return {raw:JSON.parse(localStorage.getItem(key)),loads};
+  },{id:collisionId,begin});
+  assert.deepEqual(left,{raw:{startedAt:begin-60_000,legacyAttempted:true},loads:0});
+  await collision.close();
   assert.deepEqual(unexpected,[]);
   console.log('PASS '+(engine===webkit?'WebKit':'Chromium')+': original play receipt survives offline/denied tab close, sends once after durable handoff is possible, no external traffic.');
  }finally{await browser.close();}
