@@ -17,18 +17,21 @@ async function main(){
   const files=Object.fromEntries(await Promise.all(['play-start-handoff.js','play-start-backup.js','play-start-recovery.js'].map(async file=>[file,await readFile(resolve(root,'src',file),'utf8')])));
   const html=`<script type="module">
    import {createPlayStartHandoff} from "/src/play-start-handoff.js";
-   window.calls=[];window.confirmed=[];window.loads=0;window.events={timers:0};window.backupRetryCallbacks=[];
+   window.calls=[];window.confirmed=[];window.loads=0;window.events={timers:0};window.backupRetryCallbacks=[];window.storageRetryCallbacks=[];
    window.handoff=createPlayStartHandoff({
     get localStorage(){if(window.denied)throw new DOMException('fixture denies storage','SecurityError');return window.localStorage;},
-    indexedDB:{open(...args){
+    get indexedDB(){
+      if(window.failFactory)throw new DOMException('fixture temporarily denies factory','SecurityError');
+      return {open(...args){
       if(args[0]===${JSON.stringify(dbName)}&&window.failBackupScan>0){
         throw new DOMException("fixture temporarily blocks a backup read","InvalidStateError");
       }
       return indexedDB.open(...args);
-    }},crypto,navigator:{locks:window.navigator.locks,get onLine(){return !window.offline;}},document,
+    }};},crypto,navigator:{locks:window.navigator.locks,get onLine(){return !window.offline;}},document,
     addEventListener:window.addEventListener.bind(window),dispatchEvent:window.dispatchEvent.bind(window),
     clearTimeout(){},setTimeout(fn,ms){
       window.events.timers++;
+      if(ms<15000)window.storageRetryCallbacks.push({fn,ms});
       if(window.captureReadTimers)window.backupRetryCallbacks.push({fn,ms});
       return 1;
     },
@@ -71,6 +74,7 @@ async function main(){
    const p=new URLSearchParams(location.search);
    window.denied=p.has('denied');
    window.offline=p.has('offline');
+   window.failFactory=p.has('failFactory');
    window.acknowledge=!p.has('later');
    window.modern=p.has('modern');
    window.flaky=p.has('flaky');
@@ -310,6 +314,62 @@ async function main(){
   assert.deepEqual(await awaiting.evaluate(()=>calls),[],'a changed receipt must not be sent using an older identity');
   assert.deepEqual((await stored(source)).map(JSON.parse),[replacement],'do not erase the changed receipt');
   await source.close();await awaiting.close();
+
+  for(const side of ['local','backup']){
+   const id=side==='local'?'f7be0377-8ef0-4ef0-af00-cd5556cfce72':'7d06d34f-6efc-401e-83e2-453a8efc72f1';
+   const tab=await open('offline&denied&failFactory');
+   await tab.evaluate(async id=>{handoff.record(id);await handoff.flush();},id);
+   await tab.waitForFunction(()=>storageRetryCallbacks.length===1);
+   await tab.evaluate(async side=>{
+    if(side==='local')window.denied=false;
+    else window.failFactory=false;
+    window.clock+=30000;
+    const retry=storageRetryCallbacks.shift();
+    await retry.fn();
+   },side);
+   if(side==='backup'){
+    // The timer is fire-and-forget; observe the transaction rather than
+    // closing mid-write or calling flush yourself to make the test pass.
+    await tab.waitForFunction(async ({id,dbName})=>{
+     const req=indexedDB.open(dbName);
+     const db=await new Promise((resolve,reject)=>{req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});
+     try {
+      const read=db.transaction('receipts').objectStore('receipts').get(id);
+      return await new Promise((resolve,reject)=>{read.onsuccess=()=>resolve(typeof read.result==='string');read.onerror=()=>reject(read.error);});
+     }finally{db.close();}
+    },{id,dbName},{polling:50,timeout:5000});
+   }
+   assert.equal(await tab.evaluate(()=>loads),0);
+   await tab.close();
+   const reopened=await open('offline');
+   const row=await reopened.evaluate(async ({id,side,dbName})=>{
+    if(side==='local')return JSON.parse(localStorage.getItem('goriragouu:play-start-handoff:v1:'+id));
+    const req=indexedDB.open(dbName);
+    const db=await new Promise((resolve,reject)=>{req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});
+    try {
+     const read=db.transaction('receipts').objectStore('receipts').get(id);
+     const raw=await new Promise((resolve,reject)=>{read.onsuccess=()=>resolve(read.result);read.onerror=()=>reject(read.error);});
+     return raw ? JSON.parse(raw) : null;
+    }finally{db.close();}
+   },{id,side,dbName});
+   assert.deepEqual(row,{startedAt:begin,legacyAttempted:false},'only '+side+' becomes writable, original identity and day survive close');
+   assert.equal(await reopened.evaluate(()=>loads),0);
+   await reopened.close();
+  }
+  const collision=await open('offline&denied&failFactory');
+  const collisionId='db513833-ae0f-4fcc-a037-a67aec55658d';
+  await collision.evaluate(async id=>{handoff.record(id);await handoff.flush();},collisionId);
+  await collision.waitForFunction(()=>storageRetryCallbacks.length===1);
+  const left=await collision.evaluate(({id,begin})=>{
+   window.denied=false;window.clock+=30000;
+   const key='goriragouu:play-start-handoff:v1:'+id;
+   const older={startedAt:begin-60_000,legacyAttempted:true};
+   localStorage.setItem(key,JSON.stringify(older));
+   storageRetryCallbacks.shift().fn();
+   return {raw:JSON.parse(localStorage.getItem(key)),loads};
+  },{id:collisionId,begin});
+  assert.deepEqual(left,{raw:{startedAt:begin-60_000,legacyAttempted:true},loads:0});
+  await collision.close();
   assert.deepEqual(unexpected,[]);
   console.log('PASS '+(engine===webkit?'WebKit':'Chromium')+': original play receipt survives offline/denied tab close, sends once after durable handoff is possible, no external traffic.');
  }finally{await browser.close();}

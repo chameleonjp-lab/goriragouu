@@ -20,6 +20,8 @@ export function createPlayStartHandoff(win, {
   const putting = new Map();
   const conflicts = new Set();
   const storageDeferred = new Set();
+  const volatileReceipts = new Set();
+  let storageTimer, storageDelay = 1000;
   let restoring, sharedProof = false, lastModuleCouldConfirm;
   let backupRetry, backupFailures = 0;
   const backupRetryDelays = [15_000, 30_000, 60_000];
@@ -70,9 +72,62 @@ export function createPlayStartHandoff(win, {
   function retainInBackup(id,receipt) {
     if(!backup||putting.has(id))return;
     const raw=JSON.stringify(receipt);
-    const write=backup.put(id,raw).then(()=>backed.set(id,raw))
-      .catch(()=>report("start_backup_write_failed")).finally(()=>putting.delete(id));
+    const write=backup.put(id,raw).then(()=>{
+      backed.set(id,raw);
+      volatileReceipts.delete(id);
+    })
+      .catch(()=>report("start_backup_write_failed")).finally(()=>{
+        putting.delete(id);
+        armStorageRecovery();
+      });
     putting.set(id,write);
+  }
+  function armStorageRecovery() {
+    if (!volatileReceipts.size) {
+      if (storageTimer !== undefined) win.clearTimeout(storageTimer);
+      storageTimer=undefined;
+      storageDelay=1000;
+    } else if (storageTimer === undefined && [...volatileReceipts].some(id=>!putting.has(id))) {
+      storageTimer=win.setTimeout(()=>{
+        storageTimer=undefined;
+        storageDelay=Math.min(60_000,storageDelay*2);
+        void flush();
+      }, storageDelay);
+    }
+  }
+  function restoreVolatileReceipts() {
+    for (const id of volatileReceipts) {
+      const receipt=memory.get(id);
+      if (!receipt || conflicts.has(id)) {
+        volatileReceipts.delete(id);
+        continue;
+      }
+      if (putting.has(id)) continue;
+      try {
+        const raw=win.localStorage.getItem(keyPrefix+id);
+        let prior;
+        try { prior=readReceipt(raw); }
+        catch {
+          conflicts.add(id);
+          report("invalid_start_retained");
+          volatileReceipts.delete(id);
+          continue;
+        }
+        if (prior && prior.startedAt!==receipt.startedAt) {
+          conflicts.add(id);
+          report("start_backup_identity_conflict");
+          volatileReceipts.delete(id);
+          continue;
+        }
+        if (prior) remember(id,prior);
+        if (prior || persist(id,receipt)) {
+          volatileReceipts.delete(id);
+          continue;
+        }
+      } catch { /* The backup may be available even when LocalStorage is not. */ }
+      retainInBackup(id,receipt);
+    }
+    armStorageRecovery();
   }
   function recoverBackup() {
     if(!backup)return Promise.resolve(true);
@@ -136,7 +191,11 @@ export function createPlayStartHandoff(win, {
       const receipt = {startedAt:now(), legacyAttempted:false};
       createdHere.add(id);
       memory.set(id,receipt);
-      if(!persist(id,receipt))retainInBackup(id,receipt);
+      if (!persist(id,receipt)) {
+        volatileReceipts.add(id);
+        retainInBackup(id,receipt);
+        armStorageRecovery();
+      }
     }
     void flush();
   }
@@ -181,6 +240,8 @@ export function createPlayStartHandoff(win, {
       timer = win.setTimeout(flush, Math.max(1000, retryAt-now()));
   }
   function flush() {
+    if (task) return flushRecovered();
+    restoreVolatileReceipts();
     // An unchecked backup can contain the same ID with an incompatible timestamp.
     if (backup&&!task) return recoverBackup().then(ready=>ready ? flushRecovered() : undefined);
     return flushRecovered();
@@ -280,6 +341,8 @@ export function createPlayStartHandoff(win, {
           }
           memory.delete(id);
           createdHere.delete(id);
+          volatileReceipts.delete(id);
+          armStorageRecovery();
         };
         try {
           if (win.navigator.locks?.request)

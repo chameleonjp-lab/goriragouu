@@ -134,12 +134,13 @@ test('durable outbox across import failure, old undefined reply, reload, date bo
 test('storage quota failure and stalled import do not block game start or enter a fast loop',async()=>{
   const now=()=>date;
   let failImport;
-  let timers=0, requests=0, uuidCounter=71;
+  const delays=[];
+  let requests=0, uuidCounter=71;
   const styles=new EventTarget();
   const storage={length:0,key(){},getItem(){return null;},setItem(){throw new Error('quota');},removeItem(){}};
   const win=Object.assign(styles,{
     localStorage:storage,navigator:{onLine:true},crypto:{randomUUID:()=>uid(++uuidCounter)},
-    setTimeout(callback,delay){assert.ok(delay>=1000);return ++timers;},clearTimeout(){},
+    setTimeout(callback,delay){assert.ok(delay>=1000);delays.push(delay);return delays.length;},clearTimeout(){},
   });
   const records=createPlayStartHandoff(win,{enabled:true,now,load:()=>{
     requests++;
@@ -156,7 +157,9 @@ test('storage quota failure and stalled import do not block game start or enter 
   failImport(new Error('unavailable'));
   await records.flush();
   assert.equal(requests,1);
-  assert.ok(timers<=1);
+  // Four starts share one local-storage retry and one network retry;
+  // neither may create a new timer per start or bypass the send backoff.
+  assert.deepEqual(delays,[1000,30000]);
 });
 test('legacy ownership is written and verified before invoking the old API',async()=>{
   let attempts=0;

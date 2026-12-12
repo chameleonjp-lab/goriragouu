@@ -4,11 +4,15 @@ const name = 'chameleonjp-lab:pre-client-start-backup:v1:goriragouu';
 const storeName = 'receipts';
 
 export function createPlayStartBackup(host) {
-  let factory;
-  try { factory=host.indexedDB; } catch { return undefined; }
-  if(!factory)return undefined;
+  if (!('indexedDB' in host)) return undefined;
   function open(create){
     return new Promise((resolve,reject)=>{
+      const factory=host.indexedDB;
+      if (!factory) {
+        if (create) reject(Error('start backup unavailable'));
+        else resolve(null);
+        return;
+      }
       const request=factory.open(name);
       let missing=false,blocked=false;
       request.onupgradeneeded=()=>{
