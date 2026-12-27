@@ -209,6 +209,9 @@ async function main(){
   await seeded.close();
   const flaky=await open('denied&later&modern&flaky');
   assert.deepEqual(await flaky.evaluate(()=>({loads,calls})),{loads:1,calls:[]});
+  // Import failure schedules a retry asynchronously. Observe that transition
+  // before reading counters, without advancing the fixture's retry clock.
+  await flaky.waitForFunction(()=>events.timers>0,undefined,{polling:25,timeout:5000});
   assert.ok(await flaky.evaluate(()=>events.timers>0),'a failed first import must schedule a retry before capability is known');
   assert.equal((await stored(flaky)).length,1);
   await flaky.evaluate(async()=>{await handoff.flush();});
@@ -264,6 +267,11 @@ async function main(){
   await tab.evaluate(({prefix,held,begin})=>{
    localStorage.setItem(prefix+held,JSON.stringify({startedAt:begin,legacyAttempted:true}));
   },{prefix,held,begin});
+  // The acknowledging tab must see the other tab's update before ACK.
+  // WebKit propagates localStorage across processes asynchronously.
+  await a.waitForFunction(({key,value})=>localStorage.getItem(key)===value,
+   {key:prefix+held,value:JSON.stringify({startedAt:begin,legacyAttempted:true})},
+   {polling:25,timeout:5000});
   await a.evaluate(async()=>{finishAck(true);await handoff.flush();});
   const changed=await tab.evaluate(({prefix,held})=>JSON.parse(localStorage.getItem(prefix+held)),{prefix,held});
   assert.deepEqual(changed,{startedAt:begin,legacyAttempted:true});

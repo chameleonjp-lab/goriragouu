@@ -17,7 +17,6 @@ for(const id of ids)test(`${id}: real home/result share methods retain result, U
  const t=(key,params={})=>dictionary[key].replace(/\{(\w+)\}/g,(_,name)=>String(params[name]??`{${name}}`));
  const intents=[];
  const window={open:href=>{intents.push(new URL(href));return {opener:null}}};
- const fields={};
  const stub={
   textContent:'',querySelector:()=>({...stub}),removeAttribute(){},click(){},
  };
