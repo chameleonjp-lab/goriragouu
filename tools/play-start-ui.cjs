@@ -4,7 +4,7 @@ const {resolve,extname,basename}=require('node:path');
 const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 const engine=process.env.BROWSER_ENGINE||'chromium';
 const root=resolve(__dirname,'..');
-const official='https://chameleonjp-lab.github.io/goriragouu/';
+const official='https://chameleonjp.com/goriragouu/';
 const gameUrl=official+'?device=sp&quality=low';
 const mime={'.js':'text/javascript','.html':'text/html','.json':'application/json','.css':'text/css','.jpg':'image/jpeg','.webp':'image/webp','.png':'image/png','.woff2':'font/woff2'};
 async function until(check,message){for(let i=0;i<240;i++){const v=await check();if(v)return v;await new Promise(r=>setTimeout(r,25));}assert.fail(message);}
@@ -19,7 +19,7 @@ async function until(check,message){for(let i=0;i<240;i++){const v=await check()
   await ctx.addInitScript(()=>{window.open=()=>null;});
   await ctx.route('**/*',async r=>{
    const u=new URL(r.request().url());
-   if(u.origin==='https://chameleonjp-lab.github.io'&&u.pathname==='/chameleonjp_lab/play-start.js'){
+   if(u.origin==='https://chameleonjp.com'&&u.pathname==='/chameleonjp_lab/play-start.js'){
     return r.fulfill({contentType:'text/javascript',body:`
       export const PLAY_START_DURABLE_HANDOFF=1;
       export async function recordPlayStart(slug,options){

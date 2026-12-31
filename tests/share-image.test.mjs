@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 const html=readFileSync(new URL('../index.html',import.meta.url),'utf8');
-const imageURL='https://chameleonjp-lab.github.io/goriragouu/assets/goriragouu-og-v1.png';
+const imageURL='https://chameleonjp.com/goriragouu/assets/goriragouu-og-v1.png';
 test('home and result canonical URL automatically exposes a real 1200x630 SNS image',()=>{
  for(const [key,value] of [['og:image',imageURL],['twitter:image',imageURL],['twitter:card','summary_large_image'],['og:image:type','image/png'],['og:image:width','1200'],['og:image:height','630']]) assert.match(html,new RegExp(`(?:property|name)="${key}" content="${value.replaceAll('.','\\.')}"`));
  const png=readFileSync(new URL('../assets/goriragouu-og-v1.png',import.meta.url));

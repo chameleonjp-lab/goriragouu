@@ -5,7 +5,7 @@ import {calculateScore,formatScore} from '../src/rules.js';
 import {prepareGorillaResultImage,shareGorillaResultImage} from '../src/result-image.js';
 
 const source=readFileSync(new URL('../src/game.js',import.meta.url),'utf8');
-const url='https://chameleonjp-lab.github.io/goriragouu/';
+const url='https://chameleonjp.com/goriragouu/';
 const ids=['ja','en','es','pt-BR','zh-Hans','fr','de','ko','ru','it','zh-Hant','id','tr','vi','th'];
 const methods=['  async shareGame(','  prepareResultShare(','  async shareContent('].map(signature=>{
  const start=source.indexOf(signature);assert.ok(start>=0);
