@@ -171,19 +171,22 @@ jobs:
           if grep -q 'migration-retry.mjs' "$RUNNER_TEMP/destination.html"; then exit 1; fi
       - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b
         with:
-          name: legacy-entry
+          name: legacy-entry-${{ github.run_attempt }}
           path: legacy-site
       - name: Deploy
         if: steps.route.outputs.route == 'workflow'
         id: deployment
         uses: actions/deploy-pages@v4
         with:
-          artifact_name: legacy-entry
+          artifact_name: legacy-entry-${{ github.run_attempt }}
       - name: Match the published old address to the exact redirect
         if: success()
         shell: bash
         run: |
           set -eu
+          if [[ "${{ steps.route.outputs.route }}" == legacy ]]; then
+            cp index.html legacy-site/index.html
+          fi
           for n in {1..10}; do
             if curl -q --proto '=https' -fsS --max-time 15 "https://chameleonjp-lab.github.io/goriragouu/?release=$GITHUB_SHA-$n" -o "$RUNNER_TEMP/entry" && cmp -s "$RUNNER_TEMP/entry" legacy-site/index.html; then exit 0; fi
             sleep 6

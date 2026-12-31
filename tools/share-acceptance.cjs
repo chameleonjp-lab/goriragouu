@@ -28,7 +28,7 @@ async function accept(page,selector,lang,screen,engine,dir){
   if(['ja','en','de'].includes(lang))await page.screenshot({path:prefix+'-pressed.png'});await page.mouse.move(0,0);await page.mouse.up();assert.equal(pressed.background,'rgb(0, 0, 0)');assert.equal(pressed.color,'rgb(255, 255, 255)');
   if(screen==='result')await page.waitForFunction(()=>document.querySelector('#result-image-save').getAttribute('href')?.startsWith('blob:'));
   const count=await page.evaluate(()=>window.__shareIntents.length);await button.tap();await page.waitForFunction(n=>window.__shareIntents.length===n+1,count);
-  const url=new URL(await page.evaluate(()=>window.__shareIntents.at(-1)));assert.equal(url.origin,'https://x.com');assert.equal(url.pathname,'/intent/tweet');const text=url.searchParams.get('text');assert.match(text,/#ゴリラ豪雨 #ゲーム制作/u);assert.ok(text.includes('https://chameleonjp-lab.github.io/goriragouu/'));
+  const url=new URL(await page.evaluate(()=>window.__shareIntents.at(-1)));assert.equal(url.origin,'https://x.com');assert.equal(url.pathname,'/intent/tweet');const text=url.searchParams.get('text');assert.match(text,/#ゴリラ豪雨 #ゲーム制作/u);assert.ok(text.includes('https://chameleonjp.com/goriragouu/'));
   if(screen==='result')assert.ok(text.includes((await page.locator('#result-score').textContent()).trim()));
  }
 }
