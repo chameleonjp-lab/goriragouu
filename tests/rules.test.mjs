@@ -733,14 +733,14 @@ test("プレイヤーは紫系の服を着て、実験場ランキングへ1回�
   assert.match(html, /user-scalable=no/);
   assert.match(
     html,
-    /https:\/\/chameleonjp-lab\.github\.io\/chameleonjp_lab\//,
+    /https:\/\/chameleonjp\.com\/chameleonjp_lab\//,
   );
 
   assert.match(game, /const GAME_SLUG = "goriragouu"/);
   assert.match(game, /const CLIENT_VERSION = "goriragouu_v20260729_01"/);
   assert.match(
     game,
-    /const GAME_URL = "https:\/\/chameleonjp-lab\.github\.io\/goriragouu\/"/,
+    /const GAME_URL = "https:\/\/chameleonjp\.com\/goriragouu\/"/,
   );
   assert.match(game, /supabase-js@2\.110\.9\/\+esm/);
   assert.match(game, /this\.request\("submit_score_once_shared_v1"/);
